@@ -96,7 +96,7 @@ class PlayerController extends ChangeNotifier {
     return prev.albumId == next.albumId && a != null && b != null && b == a + 1;
   }
 
-  /// Loads a track's details again (after a rating or an edit).
+  /// Loads a track's details again (after an edit).
   void forgetDetails(int trackId) {
     _details.remove(trackId);
     notifyListeners();
@@ -219,6 +219,18 @@ class PlayerController extends ChangeNotifier {
       return;
     }
     await playIndex(index: index);
+  }
+
+  /// Queue entries after the current one (all of them when nothing is current).
+  List<QueueItemDto> get upcoming => queue.sublist(currentIndex == null ? 0 : currentIndex! + 1);
+
+  /// Puts the upcoming tracks in a random order; what plays now goes on.
+  Future<void> shuffleUpcoming() async {
+    final ids = [for (final q in upcoming) q.id];
+    if (ids.length < 2) return;
+    ids.shuffle();
+    await reorderUpcoming(itemIds: Int64List.fromList(ids));
+    messages.add('Fronta zamíchána');
   }
 
   Future<void> playNext(List<TrackInfo> tracks) async {

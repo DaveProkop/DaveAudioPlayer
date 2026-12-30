@@ -23,5 +23,5 @@ pub use engine::{
     PlayerSettings, PlayerState, SETTING_OUTPUT_DEVICE, ScanSummary, Status, SwitchMode, TransitionKind,
     UpcomingTransition,
 };
-pub use output::{OutputConfig, output_devices};
+pub use output::{NullFault, OutputConfig, output_devices};
 pub use queue::{Queue, QueueEntry};

@@ -3,27 +3,32 @@ import 'package:flutter/material.dart';
 import '../player_controller.dart';
 import '../src/rust/api/library.dart';
 import '../src/rust/api/metadata.dart';
+import '../src/rust/api/stats.dart' show setRating;
 
 /// Edits a track's facts. Changed fields are locked against rescans; optionally they are
 /// written into the file's tags too.
 Future<void> showEditTrack(BuildContext context, PlayerController player, TrackInfo track) async {
   final current = await trackFields(trackId: track.id);
+  final stars = (await trackDetails(trackId: track.id))?.rating ?? 0;
   if (current == null || !context.mounted) return;
-  final saved = await showDialog<(TrackFieldsDto, bool)>(
+  final saved = await showDialog<(TrackFieldsDto, bool, int)>(
     context: context,
-    builder: (_) => _EditTrackDialog(fields: current),
+    builder: (_) => _EditTrackDialog(fields: current, stars: stars),
   );
   if (saved == null) return;
   final error = await editTrack(trackId: track.id, fields: saved.$1, writeToFile: saved.$2);
+  if (saved.$3 != stars) await setRating(trackId: track.id, stars: saved.$3);
+  player.forgetDetails(track.id);
   await player.refreshTrack(track.id);
   player.libraryEdited();
   player.messages.add(error == null ? 'Údaje uloženy' : 'Uloženo v knihovně, do souboru ne: $error');
 }
 
 class _EditTrackDialog extends StatefulWidget {
-  const _EditTrackDialog({required this.fields});
+  const _EditTrackDialog({required this.fields, required this.stars});
 
   final TrackFieldsDto fields;
+  final int stars;
 
   @override
   State<_EditTrackDialog> createState() => _EditTrackDialogState();
@@ -38,6 +43,7 @@ class _EditTrackDialogState extends State<_EditTrackDialog> {
   late final _trackNo = TextEditingController(text: widget.fields.trackNo?.toString() ?? '');
   late final _discNo = TextEditingController(text: widget.fields.discNo?.toString() ?? '');
   late final _genres = TextEditingController(text: widget.fields.genres.join('; '));
+  late int _stars = widget.stars;
   bool _toFile = false;
 
   static List<String> _list(String v) =>
@@ -58,6 +64,7 @@ class _EditTrackDialogState extends State<_EditTrackDialog> {
         genres: _list(_genres.text),
       ),
       _toFile,
+      _stars,
     ));
   }
 
@@ -94,6 +101,19 @@ class _EditTrackDialogState extends State<_EditTrackDialog> {
                 ],
               ),
               _field(_genres, 'Žánr', hint: 'Více žánrů odděl středníkem'),
+              Row(
+                children: [
+                  const Expanded(child: Text('Hodnocení')),
+                  for (var i = 1; i <= 5; i++)
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      // Tapping the current rating clears it.
+                      tooltip: i == _stars ? 'Zrušit hodnocení' : 'Hodnotit $i/5',
+                      onPressed: () => setState(() => _stars = i == _stars ? 0 : i),
+                      icon: Icon(i <= _stars ? Icons.star_rounded : Icons.star_outline_rounded),
+                    ),
+                ],
+              ),
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
                 value: _toFile,

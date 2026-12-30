@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -36,6 +36,17 @@ use crate::watcher::FolderWatcher;
 /// "Previous" restarts the current track when it has played longer than this.
 const RESTART_THRESHOLD_MS: u64 = 3000;
 const TICK: Duration = Duration::from_millis(10);
+/// A lost output is opened again after this pause, which lets the system finish switching
+/// the audio route.
+const REOPEN_DELAY: Duration = Duration::from_millis(200);
+/// Pause between attempts while no device can be opened.
+const REOPEN_RETRY: Duration = Duration::from_secs(1);
+/// After this many failed attempts, wait for the user to press play.
+const REOPEN_ATTEMPTS: u32 = 15;
+/// A device that asks for no audio for this long while playing is opened again. Doubles
+/// (up to the maximum) while opening it does not help.
+const STALL_TIMEOUT: Duration = Duration::from_secs(2);
+const STALL_TIMEOUT_MAX: Duration = Duration::from_secs(30);
 
 const SETTING_CURRENT: &str = "player.current_queue_item";
 const SETTING_POSITION: &str = "player.position_ms";
@@ -636,6 +647,8 @@ struct Control {
     reported_transition: Option<UpcomingTransition>,
     /// How the output was started, to start it again on another device.
     output_config: OutputConfig,
+    /// Notices when the output dies and paces opening it again.
+    health: OutputHealth,
     /// A manual switch fading into the next deck: its plan (kept until the next deck
     /// starts) and whether the track it leaves counts as played.
     switching: Option<(TransitionPlan, bool)>,
@@ -648,6 +661,63 @@ struct Control {
     beat_unsure: HashSet<i64>,
     /// Alignments asked for: (track, at the end).
     aligned: HashSet<(i64, bool)>,
+}
+
+/// Watches one running output. A Bluetooth speaker or headphones being connected kills the
+/// stream on Android; some devices just stop asking for audio.
+struct OutputHealth {
+    lost: Arc<AtomicBool>,
+    rendered: Arc<AtomicU64>,
+    /// The block count seen last, and when it last changed.
+    seen: u64,
+    seen_at: Instant,
+    stall_timeout: Duration,
+    /// When to open the output again.
+    reopen_at: Option<Instant>,
+    failures: u32,
+    /// Go on playing once the output is back.
+    resume: bool,
+}
+
+impl OutputHealth {
+    fn new(lost: Arc<AtomicBool>, rendered: Arc<AtomicU64>) -> Self {
+        Self {
+            lost,
+            rendered,
+            seen: 0,
+            seen_at: Instant::now(),
+            stall_timeout: STALL_TIMEOUT,
+            reopen_at: None,
+            failures: 0,
+            resume: false,
+        }
+    }
+
+    /// Follows a newly started output.
+    fn watch(&mut self, lost: Arc<AtomicBool>, rendered: Arc<AtomicU64>) {
+        let stall_timeout = self.stall_timeout;
+        *self = Self::new(lost, rendered);
+        self.stall_timeout = stall_timeout;
+    }
+
+    /// Whether the running output needs to be opened again.
+    fn is_dead(&mut self, playing: bool, now: Instant) -> bool {
+        if self.lost.load(Ordering::Relaxed) {
+            return true;
+        }
+        let rendered = self.rendered.load(Ordering::Relaxed);
+        if rendered != self.seen {
+            self.seen = rendered;
+            self.seen_at = now;
+            self.stall_timeout = STALL_TIMEOUT;
+        } else if !playing {
+            self.seen_at = now;
+        } else if now.duration_since(self.seen_at) >= self.stall_timeout {
+            self.stall_timeout = (self.stall_timeout * 2).min(STALL_TIMEOUT_MAX);
+            return true;
+        }
+        false
+    }
 }
 
 /// Which library roots a scan covers.
@@ -786,6 +856,7 @@ impl Control {
             reported_rate: 1.0,
             reported_transition: None,
             output_config: config.output.clone(),
+            health: OutputHealth::new(started.lost, started.rendered),
             switching: None,
             aligner: Aligner::start(),
             start_fix: HashMap::new(),
@@ -824,6 +895,7 @@ impl Control {
                 Ok(cmd) => self.handle(cmd),
                 Err(RecvTimeoutError::Timeout) => {}
             }
+            self.check_output();
             self.drain_mixer_events();
             self.drain_analysis();
             self.drain_alignment();
@@ -929,6 +1001,9 @@ impl Control {
     }
 
     fn send_mixer(&mut self, mut cmd: MixerCommand) {
+        if self.output.is_none() || self.health.lost.load(Ordering::Relaxed) {
+            return; // nobody listens; a new output gets the whole state
+        }
         // The audio thread drains the queue every few ms; a full queue is transient.
         for _ in 0..200 {
             match self.mixer.send(cmd) {
@@ -939,7 +1014,8 @@ impl Control {
                 }
             }
         }
-        self.emit(Event::Error("audio thread is not responding".into()));
+        // A dead device is opened again with the whole state, so nothing is lost with it.
+        self.health.lost.store(true, Ordering::Relaxed);
     }
 
     /// Absolute path and duration of a track's file; path is `None` when it is missing.
@@ -1071,6 +1147,11 @@ impl Control {
         if autoplay {
             self.send_mixer(MixerCommand::Play);
             self.status = Status::Playing;
+            if self.output.is_none() {
+                // The user wants to play: try the device again now.
+                self.health.failures = 0;
+                self.health.reopen_at = Some(Instant::now());
+            }
         } else if self.status == Status::Stopped {
             self.status = Status::Paused;
         }
@@ -1724,13 +1805,40 @@ impl Control {
         if !matches!(self.output_config, OutputConfig::Device) {
             return;
         }
-        let index = self.cursor_index();
+        self.restart_output(name);
+    }
+
+    /// Opens the output again when it died: at once when it was lost, then again and again
+    /// while no device can be opened.
+    fn check_output(&mut self) {
+        let now = Instant::now();
+        if self.health.reopen_at.is_none()
+            && self.output.is_some()
+            && self.health.is_dead(self.status == Status::Playing, now)
+        {
+            self.health.reopen_at = Some(now + REOPEN_DELAY);
+        }
+        if self.health.reopen_at.is_some_and(|at| now >= at) {
+            let device = read_setting_str(&self.reader, SETTING_OUTPUT_DEVICE);
+            self.restart_output(device);
+        }
+    }
+
+    /// Starts the output on `name` (`None` = the default) and goes on where it was.
+    fn restart_output(&mut self, name: Option<String>) {
         let position_ms = self.position_ms();
-        let was = self.status;
+        let was = if self.health.resume {
+            Status::Playing
+        } else {
+            self.status
+        };
+        let first = was == Status::Playing && !self.queue.is_empty();
+        let index = self.cursor_index().or(first.then_some(0));
         // Stop the old stream first: the device may not allow two at once.
         self.output = None;
         self.current = None;
         self.next = None;
+        self.switching = None;
         self.plan_sent = None;
         let error_tx = self.events.clone();
         let started = output::start(&self.output_config, name.as_deref(), move |e| {
@@ -1738,14 +1846,33 @@ impl Control {
         });
         match started {
             Ok(started) => {
+                self.health.watch(started.lost, started.rendered);
+                if started.sample_rate != self.sample_rate {
+                    // Measured in frames of the old rate.
+                    self.start_fix.clear();
+                    self.aligned.clear();
+                }
                 self.mixer = started.control;
                 self.output = Some(started.output);
                 self.sample_rate = started.sample_rate;
                 self.channels = started.channels;
             }
             Err(e) => {
-                self.status = Status::Stopped;
-                self.emit(Event::Error(format!("audio output: {e}")));
+                let h = &mut self.health;
+                h.failures += 1;
+                let first = h.failures == 1;
+                let retry = h.failures < REOPEN_ATTEMPTS;
+                h.reopen_at = retry.then(|| Instant::now() + REOPEN_RETRY);
+                h.resume = retry && was == Status::Playing;
+                self.resume_ms = position_ms;
+                self.status = if was == Status::Stopped {
+                    Status::Stopped
+                } else {
+                    Status::Paused
+                };
+                if first {
+                    self.emit(Event::Error(format!("audio output: {e}")));
+                }
                 self.emit_state();
                 return;
             }
@@ -2242,6 +2369,12 @@ impl Control {
         if self.status == Status::Playing || self.queue.is_empty() {
             return;
         }
+        if self.output.is_none() {
+            self.health.resume = true;
+            self.health.failures = 0;
+            self.restart_output(read_setting_str(&self.reader, SETTING_OUTPUT_DEVICE));
+            return;
+        }
         if self.current.is_some() {
             self.send_mixer(MixerCommand::Play);
             self.status = Status::Playing;
@@ -2254,6 +2387,7 @@ impl Control {
     }
 
     fn pause(&mut self) {
+        self.health.resume = false;
         if self.status != Status::Playing {
             return;
         }

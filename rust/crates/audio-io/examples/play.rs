@@ -230,7 +230,7 @@ fn main() {
         stats: stats.clone(),
     };
     let output = device
-        .start(player, |e| eprintln!("\nstream error: {e}"))
+        .start(player, |e| eprintln!("\nstream error: {}", e.message))
         .unwrap_or_else(|e| {
             eprintln!("{e}");
             std::process::exit(1);

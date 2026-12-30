@@ -17,8 +17,9 @@ import 'package:daveaudioplayer/src/rust/api/library.dart';
 import 'package:daveaudioplayer/src/rust/api/player.dart';
 import 'package:daveaudioplayer/src/rust/api/playlists.dart';
 import 'package:daveaudioplayer/src/rust/frb_generated.dart';
-import 'package:daveaudioplayer/ui/player.dart' show MiniPlayer;
+import 'package:daveaudioplayer/ui/player.dart' show MiniPlayer, NowPlayingView, TransportButtons;
 import 'package:daveaudioplayer/ui/theme.dart';
+import 'package:daveaudioplayer/ui/widgets.dart' show FlexCover;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show Int64List;
@@ -108,7 +109,7 @@ const _library = [
   ('Anna Vlčková', 'Proudy', 2021, [Color(0xFF1B998B), Color(0xFF2D3047)], ['Druhý břeh', 'Ticho po bouři', 'Mělčina']),
   ('Kvadrant', 'Signály', 2023, [Color(0xFF3A86FF), Color(0xFF0B132B)], ['Neon', 'Pulse 128', 'Hvězdný prach']),
   ('Rezavý Kůň', 'Silnice 9', 2016, [Color(0xFFFB8B24), Color(0xFF5F0F40)], ['Prach', 'Ocelové nebe']),
-  ('Mira Sol', 'Pobřeží', 2020, [Color(0xFFE9C46A), Color(0xFF2A9D8F)], ['Teplé světlo', 'Noční vlak']),
+  ('Mira Sol', 'Pobřeží', 2020, [Color(0xFFE9C46A), Color(0xFF2A9D8F)], ['Teplé světlo', 'Noční vlak', 'Velmi dlouhý název skladby, který se na jeden řádek telefonu nevejde']),
 ];
 
 Future<void> _writeLibrary(Directory music) async {
@@ -195,6 +196,36 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 200));
     });
 
+    // Now playing keeps its cover and controls in place whatever track plays: short and
+    // long titles, with and without a next track, facts still loading.
+    Future<void> expectStableNowPlaying() async {
+      Rect rect(Type type) =>
+          tester.getRect(find.descendant(of: find.byType(NowPlayingView), matching: find.byType(type)).first);
+      final all = await tester.runAsync(() => libraryPage(offset: 0, limit: 100));
+      final long = all!.firstWhere((t) => t.title.startsWith('Velmi dlouhý'));
+      final short = all.firstWhere((t) => t.title == 'Neon');
+      Rect? cover, buttons;
+      for (final queue in [
+        [short, long],
+        [long, short],
+        [short],
+        [long],
+      ]) {
+        await tester.runAsync(() async {
+          await replaceQueue(trackIds: Int64List.fromList([for (final t in queue) t.id]), start: 0);
+          await Future<void>.delayed(const Duration(milliseconds: 400));
+        });
+        for (var i = 0; i < 5; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+          cover ??= rect(FlexCover);
+          buttons ??= rect(TransportButtons);
+          expect(rect(FlexCover), cover, reason: 'cover with ${queue.first.title}');
+          expect(rect(TransportButtons), buttons, reason: 'buttons with ${queue.first.title}');
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+        }
+      }
+    }
+
     // ----- desktop -----
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1400, 860);
@@ -213,6 +244,9 @@ void main() {
     await shot('desktop_album');
     await tapText('Právě hraje');
     await shot('desktop_now_playing');
+    await tester.runAsync(() => setSwitchMode(mode: SwitchModeDto.cut));
+    await expectStableNowPlaying();
+    await shot('desktop_now_playing_long');
     await tapText('Ekvalizér');
     await shot('desktop_eq');
     await tapText('Nastavení');
@@ -267,9 +301,24 @@ void main() {
     await shot('mobile_library');
     await tapText('Fronta');
     await shot('mobile_queue');
+    // Shuffle: the same items, the playing one stays.
+    final before = [for (final q in player.queue) q.id];
+    final current = player.currentIndex!;
+    await tester.tap(find.byIcon(Icons.shuffle).first);
+    await settle();
+    final after = [for (final q in player.queue) q.id];
+    expect(after.sublist(0, current + 1), before.sublist(0, current + 1));
+    expect(after, unorderedEquals(before));
+    expect(after, isNot(before));
+    await shot('mobile_queue_shuffled');
     await tester.tap(find.byType(MiniPlayer));
     await settle();
     await shot('mobile_now_playing');
+    await expectStableNowPlaying();
+    await shot('mobile_now_playing_long');
+    tester.view.physicalSize = const Size(360, 640);
+    await settle();
+    await shot('mobile_small_now_playing');
 
     await tester.pumpWidget(const SizedBox());
     tester.view.reset();

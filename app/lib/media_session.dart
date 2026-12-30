@@ -45,6 +45,9 @@ class DapAudioHandler extends BaseAudioHandler with SeekHandler {
 
   bool _active = false;
   bool _resumeAfterInterruption = false;
+
+  /// Another app took the audio focus for good: playing again has to ask for it anew.
+  bool _focusLost = false;
   int? _shownQueueItem;
   int? _shownDuration;
 
@@ -80,6 +83,7 @@ class DapAudioHandler extends BaseAudioHandler with SeekHandler {
           _controller.setDucked(true);
         case AudioInterruptionType.pause:
         case AudioInterruptionType.unknown:
+          if (e.type == AudioInterruptionType.unknown) _focusLost = _active;
           _resumeAfterInterruption = _controller.isPlaying;
           rust.pause();
       }
@@ -101,6 +105,10 @@ class DapAudioHandler extends BaseAudioHandler with SeekHandler {
     final playing = s?.status == rust.PlayStatus.playing;
 
     // Audio focus follows playback, whoever started it (UI, notification, headset).
+    if (_focusLost && !playing) {
+      _focusLost = false;
+      _active = false;
+    }
     if (playing && !_active) {
       _active = true;
       _session.setActive(true);

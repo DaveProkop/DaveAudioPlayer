@@ -122,6 +122,12 @@ Texty písní: tag → soubor `.lrc` → LRCLIB (`dap-metadata`, reqwest blockin
 `ui.lyrics_online`, miss 30 dní v `metadata_cache`), synchronizované v „Právě hraje“.
 Výběr výstupního zařízení (`player.output_device`, za běhu nový výstup a mixer, skladba
 pokračuje na místě; odpojené zařízení → výchozí).
+Obnova výstupu (`Control::check_output`): ztracený stream (změna trasy zvuku, např. připojení
+Bluetooth na Androidu) nebo zařízení, které 2 s nežádá o zvuk, se samo otevře znovu a skladba
+pokračuje na místě. Test přes `NullFault`; na telefonu s Bluetooth zatím neověřeno.
+Náhodné zamíchání dalších skladeb ve frontě. „Právě hraje“ má pevné výšky (nic neskáče, hlídá
+`ui_screens_test`), údaje v mřížce 3×2; hvězdy jsou v „Upravit údaje“.
+Ikona DAP: `design/icon/make_icon.py` generuje Windows .ico i Android (adaptivní) ikony.
 Playlisty (`dap_library::playlists`, zápisy přes `Engine::db()` na zapisovací vlákno;
 seznam, detail s přesouváním, přidání z menu skladby nebo alba, uložení fronty).
 Zbývá do MVP: na Androidu ověřit sledování složek na sdíleném úložišti, sluchátka a crossfade. Vlastní presety EQ (JSON v `setting` `ui.eq_user_presets`). MVP UI je kompletní.

@@ -37,18 +37,29 @@ class QueueView extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(16, 14, 8, 6),
                 child: Row(
                   children: [
-                    Text('Fronta', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
-                    const SizedBox(width: 10),
                     Expanded(
-                      child: Text(
-                        queue.isEmpty ? '' : '${tracksLabel(queue.length)} · ${formatLong(remainingMs)}',
-                        style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Fronta', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+                          Text(
+                            queue.isEmpty ? '' : '${tracksLabel(queue.length)} · ${formatLong(remainingMs)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+                          ),
+                        ],
                       ),
+                    ),
+                    IconButton(
+                      tooltip: 'Zamíchat další skladby náhodně',
+                      icon: const Icon(Icons.shuffle),
+                      onPressed: player.upcoming.length < 2 ? null : player.shuffleUpcoming,
                     ),
                     IconButton(
                       tooltip: 'Seřadit pro mix (tónina a tempo)',
                       icon: const Icon(Icons.auto_awesome),
-                      onPressed: queue.length - (current ?? -1) - 1 < 2
+                      onPressed: player.upcoming.length < 2
                           ? null
                           : () => showMixSuggestion(context, player),
                     ),

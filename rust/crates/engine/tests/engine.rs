@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dap_engine::{
-    Command, Engine, EngineConfig, Event, OutputConfig, PlayerState, QueueEntry, Status,
+    Command, Engine, EngineConfig, Event, NullFault, OutputConfig, PlayerState, QueueEntry, Status,
     TransitionKind,
 };
 use dap_library::db::open_writer;
@@ -94,6 +94,7 @@ fn start_with(dir: &TempDir, capture: Option<Arc<Mutex<Vec<f32>>>>) -> Engine {
             channels: 1,
             speed: 8.0,
             capture,
+            faults: None,
         },
         watch_folders: false,
     })
@@ -556,6 +557,7 @@ fn watched_folders_are_rescanned_on_start_and_on_change() {
             channels: 1,
             speed: 8.0,
             capture: None,
+            faults: None,
         },
         watch_folders: true,
     })
@@ -1205,6 +1207,74 @@ fn switching_the_output_device_keeps_playing() {
         std::thread::sleep(Duration::from_millis(500));
     }
     engine.shutdown();
+}
+
+/// Breaks the output in the middle of a track; returns the captured audio and the state
+/// after playing on for a while.
+fn play_through_fault(fault: NullFault, paused: bool) -> (Vec<f32>, PlayerState) {
+    let dir = TempDir::new(&format!("fault-{fault:?}-{paused}"));
+    write_wav(&dir.music().join("a.wav"), 1, 60 * RATE);
+    let id = scan(&dir);
+    let capture = Arc::new(Mutex::new(Vec::new()));
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let engine = Engine::start(EngineConfig {
+        db_path: dir.db(),
+        output: OutputConfig::Null {
+            sample_rate: RATE,
+            channels: 1,
+            speed: 2.0,
+            capture: Some(capture.clone()),
+            faults: Some(rx),
+        },
+        watch_folders: false,
+    })
+    .unwrap();
+    engine.send(Command::Enqueue {
+        track_ids: vec![id("a.wav")],
+        at: None,
+    });
+    engine.send(Command::Play);
+    std::thread::sleep(Duration::from_millis(800));
+    if paused {
+        engine.send(Command::Pause);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    tx.send(fault).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let before = capture.lock().unwrap().len();
+    if paused {
+        std::thread::sleep(Duration::from_millis(500));
+        engine.send(Command::Play);
+    }
+    // Longer than the pause before a stalled output is opened again.
+    std::thread::sleep(Duration::from_millis(3500));
+    let after = capture.lock().unwrap()[before..].to_vec();
+    let mut events = Vec::new();
+    while let Ok(e) = engine.events().try_recv() {
+        events.push(e);
+    }
+    engine.shutdown();
+    assert!(!events.iter().any(|e| matches!(e, Event::Error(_))), "{events:?}");
+    (after, last_state(&events))
+}
+
+#[test]
+fn playback_goes_on_after_the_output_is_lost() {
+    for (fault, paused) in [
+        (NullFault::Lost, false),
+        (NullFault::Lost, true),
+        (NullFault::Stall, false),
+    ] {
+        let (audio, state) = play_through_fault(fault, paused);
+        let loud = audio.iter().filter(|s| s.abs() > 0.001).count();
+        assert!(loud > RATE as usize / 2, "{fault:?} paused {paused}: {loud} samples");
+        assert_eq!(state.status, Status::Playing);
+        assert!(
+            state.position_ms >= 500,
+            "{fault:?} paused {paused}: went on at {} ms",
+            state.position_ms
+        );
+    }
 }
 
 #[test]

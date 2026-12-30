@@ -7,7 +7,7 @@
 use std::fmt;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
+use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
 
 /// Produces interleaved `f32` audio for the device. Called on the real-time audio thread.
 pub trait AudioSource: Send + 'static {
@@ -36,6 +36,30 @@ impl fmt::Display for OutputError {
 }
 
 impl std::error::Error for OutputError {}
+
+/// A problem reported by a running stream.
+#[derive(Debug, Clone)]
+pub struct StreamError {
+    pub message: String,
+    /// The stream is dead and must be opened again: its device went away or the audio route
+    /// changed (Bluetooth or headphones connected on Android).
+    pub lost: bool,
+}
+
+impl StreamError {
+    /// `None` for mere notices: the stream keeps playing as it should.
+    fn from_cpal(e: &cpal::Error) -> Option<Self> {
+        let lost = match e.kind() {
+            ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied => return None,
+            ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => true,
+            _ => false,
+        };
+        Some(Self {
+            message: e.to_string(),
+            lost,
+        })
+    }
+}
 
 fn backend(e: impl fmt::Display) -> OutputError {
     OutputError::Backend(e.to_string())
@@ -118,7 +142,7 @@ impl OutputDevice {
     pub fn start<S, E>(self, source: S, on_error: E) -> Result<AudioOutput, OutputError>
     where
         S: AudioSource,
-        E: FnMut(String) + Send + 'static,
+        E: FnMut(StreamError) + Send + 'static,
     {
         let stream = match self.sample_format {
             SampleFormat::F32 => self.build_f32(source, on_error)?,
@@ -141,13 +165,17 @@ impl OutputDevice {
     fn build_f32<S, E>(&self, mut source: S, mut on_error: E) -> Result<cpal::Stream, OutputError>
     where
         S: AudioSource,
-        E: FnMut(String) + Send + 'static,
+        E: FnMut(StreamError) + Send + 'static,
     {
         self.device
             .build_output_stream(
                 self.config,
                 move |data: &mut [f32], _| source.render(data),
-                move |e| on_error(e.to_string()),
+                move |e| {
+                    if let Some(e) = StreamError::from_cpal(&e) {
+                        on_error(e);
+                    }
+                },
                 None,
             )
             .map_err(backend)
@@ -161,7 +189,7 @@ impl OutputDevice {
     where
         T: SizedSample + FromSample<f32>,
         S: AudioSource,
-        E: FnMut(String) + Send + 'static,
+        E: FnMut(StreamError) + Send + 'static,
     {
         let ch = self.channels();
         let mut scratch = vec![0.0f32; SCRATCH_FRAMES * ch];
@@ -177,7 +205,11 @@ impl OutputDevice {
                         }
                     }
                 },
-                move |e| on_error(e.to_string()),
+                move |e| {
+                    if let Some(e) = StreamError::from_cpal(&e) {
+                        on_error(e);
+                    }
+                },
                 None,
             )
             .map_err(backend)
@@ -208,6 +240,18 @@ impl AudioOutput {
 
 #[cfg(test)]
 mod tests {
+    use super::StreamError;
+    use cpal::{Error, ErrorKind};
+
+    #[test]
+    fn a_disconnected_stream_is_lost_and_an_xrun_is_not() {
+        let lost = |kind| StreamError::from_cpal(&Error::new(kind)).map(|e| e.lost);
+        assert_eq!(lost(ErrorKind::DeviceNotAvailable), Some(true));
+        assert_eq!(lost(ErrorKind::StreamInvalidated), Some(true));
+        assert_eq!(lost(ErrorKind::Xrun), Some(false));
+        assert_eq!(lost(ErrorKind::DeviceChanged), None);
+    }
+
     #[test]
     #[ignore = "lists the machine's devices"]
     fn print_devices() {

@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import '../player_controller.dart';
 import '../src/rust/api/library.dart';
 import '../src/rust/api/metadata.dart';
-import '../src/rust/api/stats.dart' show setRating;
 import '../src/rust/api/player.dart' as rust;
 import 'theme.dart';
 import 'widgets.dart';
@@ -515,28 +514,17 @@ class NowPlayingView extends StatelessWidget {
         }
         final details = player.details(t.id);
         final next = player.nextTrack;
-        final s = player.settings;
         final gapless = PlayerController.continuesAlbum(t, next);
-        final facts = <String>[
-          if (details != null) _format(details),
-          if (details?.loudnessLufs != null && (s?.normalize ?? false))
-            'Hlasitost ${details!.loudnessLufs!.toStringAsFixed(1).replaceAll('.', ',').replaceAll('-', '−')} → −18 LUFS',
-          if (details?.bpm != null)
-            '${details!.bpm!.toStringAsFixed(1).replaceAll('.', ',')} BPM · ${details.bpmFromTag ? 'z tagu' : 'odhad'}',
-          if (details?.key != null) 'Tónina ${details!.key} · ${details.keyFromTag ? 'z tagu' : 'odhad'}',
-          if (details?.energy != null) 'Energie ${(details!.energy! * 10).round()}/10',
-          if (s?.eqEnabled ?? false) 'EQ zapnutý',
-        ];
         // `compact` (phones): everything fits on one screen, lyrics open from the bar.
+        // Every part keeps its height whatever the track, so nothing moves on a track change.
         Widget info(bool compact) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
+            _FixedLines(
               t.title,
-              maxLines: compact ? 2 : null,
-              overflow: compact ? TextOverflow.ellipsis : null,
-              style: (compact ? theme.textTheme.headlineSmall : theme.textTheme.headlineMedium)?.copyWith(
+              lines: 2,
+              style: (compact ? theme.textTheme.titleLarge : theme.textTheme.headlineMedium)?.copyWith(
                 fontWeight: FontWeight.w700,
               ),
             ),
@@ -546,80 +534,74 @@ class NowPlayingView extends StatelessWidget {
                 t.artist,
                 if (t.album.isNotEmpty) t.album + (details?.year != null ? ' (${details!.year})' : ''),
               ].join(' · '),
-              maxLines: compact ? 1 : null,
-              overflow: compact ? TextOverflow.ellipsis : null,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: theme.textTheme.titleMedium?.copyWith(color: scheme.onSurfaceVariant),
+              strutStyle: _fixedLine(theme.textTheme.titleMedium),
             ),
             SizedBox(height: compact ? 10 : 14),
-            if (compact)
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    for (final f in facts)
-                      Padding(padding: const EdgeInsets.only(right: 8), child: _FactChip(text: f)),
-                  ],
-                ),
-              )
-            else
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [for (final f in facts) _FactChip(text: f)],
-              ),
-            SizedBox(height: compact ? 2 : 8),
-            _RatingStars(player: player, trackId: t.id, stars: details?.rating ?? 0),
+            _TrackFacts(details: details, settings: player.settings, onOpenEq: onOpenEq),
             const SizedBox(height: 8),
             SeekBar(player: player, compact: true),
             const SizedBox(height: 8),
             Center(child: TransportButtons(player: player, large: true)),
-            if (next != null) ...[
-              SizedBox(height: compact ? 8 : 20),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(color: scheme.surfaceContainer, borderRadius: BorderRadius.circular(10)),
-                child: Row(
-                  children: [
-                    CoverImage(path: next.coverSmall, size: 44),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('Další', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
-                          Text('${next.title} · ${next.artist}', maxLines: 1, overflow: TextOverflow.ellipsis),
-                          if (t.key != null && next.key != null)
-                            Text(
-                              keysCompatible(t.key, next.key)
-                                  ? 'Tónina ${t.key} → ${next.key} · harmonicky sedí'
-                                  : 'Tónina ${t.key} → ${next.key} · nesedí',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: keysCompatible(t.key, next.key) ? context.appColors.ok : scheme.onSurfaceVariant,
-                              ),
-                            ),
+            SizedBox(height: compact ? 8 : 20),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(color: scheme.surfaceContainer, borderRadius: BorderRadius.circular(10)),
+              child: Row(
+                children: [
+                  CoverImage(path: next?.coverSmall, size: 44),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Další', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                        Text(
+                          next == null ? 'Konec fronty' : '${next.title} · ${next.artist}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          strutStyle: _fixedLine(theme.textTheme.bodyMedium),
+                        ),
+                        Text(
+                          t.key == null || next?.key == null
+                              ? ''
+                              : keysCompatible(t.key, next!.key)
+                              ? 'Tónina ${t.key} → ${next.key} · harmonicky sedí'
+                              : 'Tónina ${t.key} → ${next.key} · nesedí',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          strutStyle: _fixedLine(_TransitionLine.textStyle),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: keysCompatible(t.key, next?.key) ? context.appColors.ok : scheme.onSurfaceVariant,
+                          ),
+                        ),
+                        if (next == null)
+                          Text('', style: _TransitionLine.textStyle, strutStyle: _fixedLine(_TransitionLine.textStyle))
+                        else
                           _TransitionLine(player: player, gapless: gapless),
-                        ],
-                      ),
+                      ],
                     ),
-                    if (player.state?.transition case final tr? when tr.kind != rust.TransitionKindDto.gapless)
-                      PositionTicker(
-                        player: player,
-                        builder: (context) {
-                          // 10 s of the outgoing track, then the transition itself.
-                          final from = tr.startMs - _previewLeadMs;
-                          final ahead = from > player.positionMs + 1000;
-                          return IconButton(
-                            onPressed: ahead ? () => rust.seek(positionMs: from) : null,
-                            icon: const Icon(Icons.headphones_outlined),
-                            tooltip: 'Poslechnout přechod',
-                          );
-                        },
-                      ),
-                  ],
-                ),
+                  ),
+                  if (player.state?.transition case final tr? when tr.kind != rust.TransitionKindDto.gapless)
+                    PositionTicker(
+                      player: player,
+                      builder: (context) {
+                        // 10 s of the outgoing track, then the transition itself.
+                        final from = tr.startMs - _previewLeadMs;
+                        final ahead = from > player.positionMs + 1000;
+                        return IconButton(
+                          onPressed: ahead ? () => rust.seek(positionMs: from) : null,
+                          icon: const Icon(Icons.headphones_outlined),
+                          tooltip: 'Poslechnout přechod',
+                        );
+                      },
+                    ),
+                ],
               ),
-            ],
+            ),
             if (!compact) ...[
               const SizedBox(height: 12),
               LyricsCard(key: ValueKey(t.id), player: player, trackId: t.id),
@@ -643,6 +625,7 @@ class NowPlayingView extends StatelessWidget {
                   child: FlexCover(path: t.coverLarge, radius: 14, shadow: true),
                 );
                 final body = Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(flex: 5, child: Center(child: cover)),
                     const SizedBox(width: 36),
@@ -719,16 +702,15 @@ class NowPlayingView extends StatelessWidget {
                     ],
                   );
                 }
+                // The top depends on the window only: lyrics of any length grow downwards.
+                final top = ((c.maxHeight - barHeight - _wideInfoHeight) / 2).clamp(bar == null ? 28.0 : 8.0, 160.0);
                 return Column(
                   children: [
                     ?bar,
                     Expanded(
                       child: SingleChildScrollView(
-                        padding: EdgeInsets.fromLTRB(24, bar == null ? 28 : 8, 24, 16),
-                        child: ConstrainedBox(
-                          constraints: BoxConstraints(minHeight: c.maxHeight - barHeight - 52),
-                          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [body]),
-                        ),
+                        padding: EdgeInsets.fromLTRB(24, top, 24, 16),
+                        child: body,
                       ),
                     ),
                   ],
@@ -744,15 +726,92 @@ class NowPlayingView extends StatelessWidget {
   /// How far before a transition its preview starts.
   static const _previewLeadMs = 10000;
 
-  static String _format(TrackDetails d) {
-    final parts = <String>[d.format.toUpperCase()];
-    if (d.bitDepth != null && d.sampleRate != null) {
-      parts.add('${d.bitDepth} bit / ${_khz(d.sampleRate!)} kHz');
-    } else if (d.bitrateKbps != null) {
-      parts.add('${d.bitrateKbps} kb/s');
-    }
-    return parts.join(' ');
+  /// Roughly the wide layout without lyrics, for centring it.
+  static const _wideInfoHeight = 540.0;
+}
+
+/// Keeps a line's height the same whatever glyphs are in it: arrows, emoji and other
+/// scripts come from fallback fonts with taller lines.
+StrutStyle _fixedLine(TextStyle? style) =>
+    StrutStyle(fontSize: style?.fontSize, height: style?.height ?? 1.4, forceStrutHeight: true);
+
+/// Text that always takes the height of `lines` lines, sitting at the bottom of them.
+class _FixedLines extends StatelessWidget {
+  const _FixedLines(this.text, {required this.lines, this.style});
+
+  final String text;
+  final int lines;
+  final TextStyle? style;
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    alignment: Alignment.bottomLeft,
+    children: [
+      ExcludeSemantics(child: Text('\n' * (lines - 1), style: style, strutStyle: _fixedLine(style))),
+      Text(text, maxLines: lines, overflow: TextOverflow.ellipsis, style: style, strutStyle: _fixedLine(style)),
+    ],
+  );
+}
+
+/// Format, loudness, tempo, key, energy and equalizer in a grid of six cells, all visible
+/// at once. A value not known (yet) shows a dash, so the grid never changes its size.
+class _TrackFacts extends StatelessWidget {
+  const _TrackFacts({required this.details, required this.settings, this.onOpenEq});
+
+  final TrackDetails? details;
+  final rust.PlayerSettingsDto? settings;
+  final VoidCallback? onOpenEq;
+
+  @override
+  Widget build(BuildContext context) {
+    final d = details;
+    final lufs = d?.loudnessLufs;
+    final eq = settings?.eqEnabled ?? false;
+    String origin(bool fromTag) => fromTag ? 'Z tagu souboru' : 'Odhad z analýzy zvuku';
+    final rows = [
+      [
+        _Fact(label: d?.format.toUpperCase() ?? 'Formát', value: d == null ? null : _quality(d)),
+        _Fact(
+          label: 'Hlasitost',
+          value: lufs == null ? null : '${_decimal(lufs)} LUFS',
+          tooltip: (settings?.normalize ?? false) ? 'Vyrovnává se na −18 LUFS' : 'Vyrovnání hlasitosti je vypnuté',
+        ),
+        _Fact(
+          label: 'Tempo',
+          value: d?.bpm == null ? null : '${_decimal(d!.bpm!)} BPM',
+          tooltip: d?.bpm == null ? null : origin(d!.bpmFromTag),
+        ),
+      ],
+      [
+        _Fact(label: 'Tónina', value: d?.key, tooltip: d?.key == null ? null : origin(d!.keyFromTag)),
+        _Fact(label: 'Energie', value: d?.energy == null ? null : '${(d!.energy! * 10).round()}/10'),
+        _Fact(label: 'Ekvalizér', value: eq ? 'Zapnutý' : 'Vypnutý', highlight: eq, onTap: onOpenEq),
+      ],
+    ];
+    return Column(
+      children: [
+        for (final (i, row) in rows.indexed) ...[
+          if (i > 0) const SizedBox(height: 6),
+          Row(
+            children: [
+              for (final (j, fact) in row.indexed) ...[
+                if (j > 0) const SizedBox(width: 6),
+                Expanded(child: fact),
+              ],
+            ],
+          ),
+        ],
+      ],
+    );
   }
+
+  /// "24 bit / 96 kHz" for lossless files, "320 kb/s" otherwise.
+  static String? _quality(TrackDetails d) {
+    if (d.bitDepth != null && d.sampleRate != null) return '${d.bitDepth} b / ${_khz(d.sampleRate!)} kHz';
+    return d.bitrateKbps == null ? null : '${d.bitrateKbps} kb/s';
+  }
+
+  static String _decimal(double v) => v.toStringAsFixed(1).replaceAll('.', ',').replaceAll('-', '−');
 
   static String _khz(int hz) {
     final k = hz / 1000;
@@ -778,6 +837,8 @@ class _TransitionLine extends StatelessWidget {
     (rust.TransitionKindDto.gapless, 'Bez mezery'),
   ];
 
+  static const textStyle = TextStyle(fontSize: 12.5);
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -799,16 +860,22 @@ class _TransitionLine extends StatelessWidget {
             : 'bez mezery',
     };
     if (tr?.forced ?? false) label = '$label · ručně';
-    final style = TextStyle(fontSize: 12.5, color: gapless ? context.appColors.gapless : scheme.primary);
+    final style = textStyle.copyWith(color: gapless ? context.appColors.gapless : scheme.primary);
     final from = player.currentTrack?.id;
     final to = player.nextTrack?.id;
     final text = tr == null
-        ? Text(label, style: style)
+        ? Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: style, strutStyle: _fixedLine(textStyle))
         : PositionTicker(
             player: player,
             builder: (context) {
               final left = tr.startMs - player.positionMs;
-              return Text(left > 0 ? '$label · za ${formatMs(left)}' : label, style: style);
+              return Text(
+                left > 0 ? '$label · za ${formatMs(left)}' : label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: style,
+                strutStyle: _fixedLine(textStyle),
+              );
             },
           );
     if (from == null || to == null) return text;
@@ -826,7 +893,7 @@ class _TransitionLine extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Flexible(child: text),
-          Icon(Icons.arrow_drop_down, size: 18, color: style.color),
+          Icon(Icons.arrow_drop_down, size: 16, color: style.color),
         ],
       ),
     );
@@ -944,50 +1011,51 @@ class _LyricsCardState extends State<LyricsCard> {
   }
 }
 
-/// 0–5 stars; tapping the current rating clears it.
-class _RatingStars extends StatelessWidget {
-  const _RatingStars({required this.player, required this.trackId, required this.stars});
+/// One cell of [_TrackFacts]: a small label over its value.
+class _Fact extends StatelessWidget {
+  const _Fact({required this.label, required this.value, this.tooltip, this.highlight = false, this.onTap});
 
-  final PlayerController player;
-  final int trackId;
-  final int stars;
+  final String label;
+  final String? value;
+  final String? tooltip;
+  final bool highlight;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (var i = 1; i <= 5; i++)
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            tooltip: i == stars ? 'Zrušit hodnocení' : 'Hodnotit $i/5',
-            onPressed: () async {
-              await setRating(trackId: trackId, stars: i == stars ? 0 : i);
-              player.forgetDetails(trackId);
-            },
-            icon: Icon(
-              i <= stars ? Icons.star_rounded : Icons.star_outline_rounded,
-              color: i <= stars ? scheme.primary : scheme.outline,
-            ),
+    final cell = Material(
+      color: scheme.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+              ),
+              Text(
+                value ?? '–',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: highlight ? scheme.primary : (value == null ? scheme.outline : scheme.onSurface),
+                ),
+              ),
+            ],
           ),
-      ],
+        ),
+      ),
     );
-  }
-}
-
-class _FactChip extends StatelessWidget {
-  const _FactChip({required this.text});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(color: scheme.surfaceContainerHigh, borderRadius: BorderRadius.circular(6)),
-      child: Text(text, style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant)),
-    );
+    return tooltip == null ? cell : Tooltip(message: tooltip, child: cell);
   }
 }
