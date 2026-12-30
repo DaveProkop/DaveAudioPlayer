@@ -124,7 +124,7 @@ Výběr výstupního zařízení (`player.output_device`, za běhu nový výstup
 pokračuje na místě; odpojené zařízení → výchozí).
 Obnova výstupu (`Control::check_output`): ztracený stream (změna trasy zvuku, např. připojení
 Bluetooth na Androidu) nebo zařízení, které 2 s nežádá o zvuk, se samo otevře znovu a skladba
-pokračuje na místě. Test přes `NullFault`; na telefonu s Bluetooth zatím neověřeno.
+pokračuje na místě. Test přes `NullFault`; ověřeno na telefonu s Bluetooth reproduktorem.
 Náhodné zamíchání dalších skladeb ve frontě. „Právě hraje“ má pevné výšky (nic neskáče, hlídá
 `ui_screens_test`), údaje v mřížce 3×2; hvězdy jsou v „Upravit údaje“.
 Ikona DAP: `design/icon/make_icon.py` generuje Windows .ico i Android (adaptivní) ikony.
